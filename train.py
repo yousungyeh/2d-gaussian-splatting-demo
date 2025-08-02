@@ -28,10 +28,10 @@ try:
 except ImportError:
     TENSORBOARD_FOUND = False
 
-def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint):
+def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint, num_semantic_classes=0):
     first_iter = 0
     tb_writer = prepare_output_and_logger(dataset)
-    gaussians = GaussianModel(dataset.sh_degree)
+    gaussians = GaussianModel(dataset.sh_degree, num_semantic_classes)
     scene = Scene(dataset, gaussians)
     gaussians.training_setup(opt)
     if checkpoint:
@@ -48,6 +48,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     ema_loss_for_log = 0.0
     ema_dist_for_log = 0.0
     ema_normal_for_log = 0.0
+    ema_semantic_for_log = 0.0
 
     progress_bar = tqdm(range(first_iter, opt.iterations), desc="Training progress")
     first_iter += 1
@@ -84,8 +85,19 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         normal_loss = lambda_normal * (normal_error).mean()
         dist_loss = lambda_dist * (rend_dist).mean()
 
+        # 語義損失
+        semantic_loss = torch.tensor(0.0, device="cuda")
+        if num_semantic_classes > 0 and hasattr(viewpoint_cam, 'semantic_mask') and viewpoint_cam.semantic_mask is not None:
+            lambda_semantic = getattr(opt, 'lambda_semantic', 0.1) if iteration > 1000 else 0.0
+            if lambda_semantic > 0:
+                from gaussian_renderer import render_semantic_map
+                predicted_semantic = render_semantic_map(viewpoint_cam, gaussians, pipe)
+                if predicted_semantic is not None:
+                    gt_semantic = viewpoint_cam.semantic_mask.permute(1, 2, 0)  # (H, W, num_classes)
+                    semantic_loss = lambda_semantic * torch.nn.functional.mse_loss(predicted_semantic, gt_semantic)
+
         # loss
-        total_loss = loss + dist_loss + normal_loss
+        total_loss = loss + dist_loss + normal_loss + semantic_loss
         
         total_loss.backward()
 
@@ -96,6 +108,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             ema_loss_for_log = 0.4 * loss.item() + 0.6 * ema_loss_for_log
             ema_dist_for_log = 0.4 * dist_loss.item() + 0.6 * ema_dist_for_log
             ema_normal_for_log = 0.4 * normal_loss.item() + 0.6 * ema_normal_for_log
+            ema_semantic_for_log = 0.4 * semantic_loss.item() + 0.6 * ema_semantic_for_log
 
 
             if iteration % 10 == 0:
@@ -103,6 +116,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                     "Loss": f"{ema_loss_for_log:.{5}f}",
                     "distort": f"{ema_dist_for_log:.{5}f}",
                     "normal": f"{ema_normal_for_log:.{5}f}",
+                    "semantic": f"{ema_semantic_for_log:.{5}f}",
                     "Points": f"{len(gaussians.get_xyz)}"
                 }
                 progress_bar.set_postfix(loss_dict)

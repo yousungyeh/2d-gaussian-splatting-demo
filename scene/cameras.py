@@ -17,7 +17,8 @@ from utils.graphics_utils import getWorld2View2, getProjectionMatrix
 class Camera(nn.Module):
     def __init__(self, colmap_id, R, T, FoVx, FoVy, image, gt_alpha_mask,
                  image_name, uid,
-                 trans=np.array([0.0, 0.0, 0.0]), scale=1.0, data_device = "cuda"
+                 trans=np.array([0.0, 0.0, 0.0]), scale=1.0, data_device = "cuda",
+                 semantic_mask=None
                  ):
         super(Camera, self).__init__()
 
@@ -46,6 +47,12 @@ class Camera(nn.Module):
         else:
             # self.original_image *= torch.ones((1, self.image_height, self.image_width), device=self.data_device) # do we need this?
             self.gt_alpha_mask = None
+        
+        # 語義掩碼
+        if semantic_mask is not None:
+            self.semantic_mask = semantic_mask.to(self.data_device)
+        else:
+            self.semantic_mask = None
         
         self.zfar = 100.0
         self.znear = 0.01

@@ -41,15 +41,18 @@ class GaussianModel:
         self.rotation_activation = torch.nn.functional.normalize
 
 
-    def __init__(self, sh_degree : int):
+    def __init__(self, sh_degree : int, num_semantic_classes: int = 0):
         self.active_sh_degree = 0
         self.max_sh_degree = sh_degree  
+        self.num_semantic_classes = num_semantic_classes
         self._xyz = torch.empty(0)
         self._features_dc = torch.empty(0)
         self._features_rest = torch.empty(0)
         self._scaling = torch.empty(0)
         self._rotation = torch.empty(0)
         self._opacity = torch.empty(0)
+        # 添加語義特徵
+        self._semantic_features = torch.empty(0) if num_semantic_classes > 0 else None
         self.max_radii2D = torch.empty(0)
         self.xyz_gradient_accum = torch.empty(0)
         self.denom = torch.empty(0)
@@ -67,6 +70,7 @@ class GaussianModel:
             self._scaling,
             self._rotation,
             self._opacity,
+            self._semantic_features,
             self.max_radii2D,
             self.xyz_gradient_accum,
             self.denom,
@@ -82,6 +86,7 @@ class GaussianModel:
         self._scaling, 
         self._rotation, 
         self._opacity,
+        self._semantic_features,
         self.max_radii2D, 
         xyz_gradient_accum, 
         denom,
@@ -114,6 +119,16 @@ class GaussianModel:
     def get_opacity(self):
         return self.opacity_activation(self._opacity)
     
+    @property
+    def get_semantic_features(self):
+        if self._semantic_features is not None:
+            return torch.softmax(self._semantic_features, dim=1)  # 使用softmax確保是有效的概率分佈
+        return None
+    
+    @property
+    def get_semantic_logits(self):
+        return self._semantic_features
+    
     def get_covariance(self, scaling_modifier = 1):
         return self.covariance_activation(self.get_xyz, self.get_scaling, scaling_modifier, self._rotation)
 
@@ -143,6 +158,13 @@ class GaussianModel:
         self._scaling = nn.Parameter(scales.requires_grad_(True))
         self._rotation = nn.Parameter(rots.requires_grad_(True))
         self._opacity = nn.Parameter(opacities.requires_grad_(True))
+        
+        # 初始化語義特徵
+        if self.num_semantic_classes > 0:
+            # 使用小的隨機值初始化語義logits
+            semantic_logits = 0.01 * torch.randn((fused_point_cloud.shape[0], self.num_semantic_classes), dtype=torch.float, device="cuda")
+            self._semantic_features = nn.Parameter(semantic_logits.requires_grad_(True))
+        
         self.max_radii2D = torch.zeros((self.get_xyz.shape[0]), device="cuda")
 
     def training_setup(self, training_args):
@@ -158,6 +180,10 @@ class GaussianModel:
             {'params': [self._scaling], 'lr': training_args.scaling_lr, "name": "scaling"},
             {'params': [self._rotation], 'lr': training_args.rotation_lr, "name": "rotation"}
         ]
+        
+        # 添加語義特徵的優化器參數
+        if self._semantic_features is not None:
+            l.append({'params': [self._semantic_features], 'lr': training_args.feature_lr, "name": "semantic"})
 
         self.optimizer = torch.optim.Adam(l, lr=0.0, eps=1e-15)
         self.xyz_scheduler_args = get_expon_lr_func(lr_init=training_args.position_lr_init*self.spatial_lr_scale,
