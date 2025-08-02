@@ -16,7 +16,7 @@ from scene.gaussian_model import GaussianModel
 from utils.sh_utils import eval_sh
 from utils.point_utils import depth_to_normal
 
-def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, override_color = None):
+def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, override_color = None, render_semantic = False):
     """
     Render the scene. 
     
@@ -82,7 +82,14 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
     pipe.convert_SHs_python = False
     shs = None
     colors_precomp = None
-    if override_color is None:
+    
+    # 語義渲染模式
+    if render_semantic and pc.get_semantic_features is not None:
+        # 使用語義特徵作為顏色（可視化）
+        semantic_probs = pc.get_semantic_features
+        # 將語義概率轉換為RGB顏色（使用colormap或預定義顏色）
+        colors_precomp = semantic_to_color(semantic_probs)
+    elif override_color is None:
         if pipe.convert_SHs_python:
             shs_view = pc.get_features.transpose(1, 2).view(-1, 3, (pc.max_sh_degree+1)**2)
             dir_pp = (pc.get_xyz - viewpoint_camera.camera_center.repeat(pc.get_features.shape[0], 1))
@@ -156,3 +163,75 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
     })
 
     return rets
+
+def semantic_to_color(semantic_probs):
+    """
+    將語義概率轉換為RGB顏色用於可視化
+    Args:
+        semantic_probs: (N, num_classes) 語義概率
+    Returns:
+        colors: (N, 3) RGB顏色
+    """
+    num_classes = semantic_probs.shape[1]
+    
+    # 預定義顏色映射表（可以根據需要修改）
+    color_palette = torch.tensor([
+        [1.0, 0.0, 0.0],  # 紅色
+        [0.0, 1.0, 0.0],  # 綠色
+        [0.0, 0.0, 1.0],  # 藍色
+        [1.0, 1.0, 0.0],  # 黃色
+        [1.0, 0.0, 1.0],  # 品紅
+        [0.0, 1.0, 1.0],  # 青色
+        [0.5, 0.5, 0.5],  # 灰色
+        [1.0, 0.5, 0.0],  # 橙色
+        [0.5, 0.0, 1.0],  # 紫色
+        [0.0, 0.5, 0.0],  # 深綠
+    ], device=semantic_probs.device)
+    
+    # 如果類別數超過預定義顏色，生成隨機顏色
+    if num_classes > len(color_palette):
+        extra_colors = torch.rand((num_classes - len(color_palette), 3), device=semantic_probs.device)
+        color_palette = torch.cat([color_palette, extra_colors], dim=0)
+    
+    # 取前num_classes個顏色
+    color_palette = color_palette[:num_classes]
+    
+    # 計算加權顏色
+    colors = torch.matmul(semantic_probs, color_palette)
+    
+    return colors
+
+def render_semantic_map(viewpoint_camera, pc : GaussianModel, pipe, bg_semantic=None):
+    """
+    渲染語義地圖
+    Args:
+        viewpoint_camera: 相機參數
+        pc: Gaussian模型
+        pipe: 管線參數
+        bg_semantic: 背景語義標籤（默認為0）
+    Returns:
+        semantic_map: (H, W, num_classes) 語義概率圖
+    """
+    if pc.get_semantic_features is None:
+        return None
+    
+    # 設置背景語義
+    if bg_semantic is None:
+        bg_semantic = torch.zeros(pc.num_semantic_classes, device="cuda")
+        bg_semantic[0] = 1.0  # 假設第一個類別為背景
+    
+    # 使用語義特徵作為"顏色"進行渲染
+    semantic_features = pc.get_semantic_features
+    
+    # 創建語義渲染器（需要修改或擴展原始渲染器）
+    # 這裡可能需要對底層CUDA代碼進行修改以支持多通道輸出
+    
+    # 暫時的實現：逐類別渲染
+    semantic_maps = []
+    for class_idx in range(pc.num_semantic_classes):
+        class_probs = semantic_features[:, class_idx:class_idx+1].repeat(1, 3)  # 轉換為RGB格式
+        result = render(viewpoint_camera, pc, pipe, bg_semantic[class_idx].repeat(3), override_color=class_probs)
+        semantic_maps.append(result["render"][0:1])  # 只取一個通道
+    
+    semantic_map = torch.cat(semantic_maps, dim=0)  # (num_classes, H, W)
+    return semantic_map.permute(1, 2, 0)  # (H, W, num_classes)
